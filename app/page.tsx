@@ -1,9 +1,20 @@
 "use client";
+
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
-type TableItem = {
+type ItemCategory =
+  | "standardRect"
+  | "standardRound"
+  | "registration"
+  | "food"
+  | "drink"
+  | "misc"
+  | "stage";
+
+type LayoutItem = {
   id: string;
   type: "rect" | "round";
+  category: ItemCategory;
   label: string;
   x: number;
   y: number;
@@ -14,11 +25,52 @@ type TableItem = {
   seats: number;
 };
 
-const ROOM_W = 61;
-const ROOM_H = 56;
+type Pillar = {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+const ROOM_W = 61.33; // 61'4"
+const ROOM_H = 76;
 const PX_PER_FT = 12;
-const GRID = 1;
-const STORAGE_KEY = "event-layout-planner-v1";
+const GRID = 0.25;
+const STORAGE_KEY = "event-layout-planner-v4";
+
+const MAX_COUNTS = {
+  standardRect: 20,
+  standardRound: 8,
+  registration: 1,
+  food: 3,
+  drink: 2,
+  misc: 3,
+  stage: 1,
+} as const;
+
+// 3' x 3' pillars forming the large square around the open pavilion area.
+const PILLARS: Pillar[] = [
+  // top row
+  { id: "P1", x: 2.5, y: 2, w: 3, h: 3 },
+  { id: "P2", x: 21, y: 2, w: 3, h: 3 },
+  { id: "P3", x: 39, y: 2, w: 3, h: 3 },
+  { id: "P4", x: 55.5, y: 2, w: 3, h: 3 },
+
+  // right side
+  { id: "P5", x: 55.5, y: 24.5, w: 3, h: 3 },
+  { id: "P6", x: 55.5, y: 47, w: 3, h: 3 },
+  { id: "P7", x: 55.5, y: 71, w: 3, h: 3 },
+
+  // bottom row
+  { id: "P8", x: 39, y: 71, w: 3, h: 3 },
+  { id: "P9", x: 21, y: 71, w: 3, h: 3 },
+  { id: "P10", x: 2.5, y: 71, w: 3, h: 3 },
+
+  // left side
+  { id: "P11", x: 2.5, y: 47, w: 3, h: 3 },
+  { id: "P12", x: 2.5, y: 24.5, w: 3, h: 3 },
+];
 
 function snap(value: number) {
   return Math.round(value / GRID) * GRID;
@@ -28,69 +80,144 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-function rectFootprint(table: TableItem) {
-  const w = table.w ?? 6;
-  const h = table.h ?? 3;
-  return table.rotation === 90 ? { w: h, h: w } : { w, h };
+function getCountForCategory(items: LayoutItem[], category: ItemCategory) {
+  return items.filter((item) => item.category === category).length;
 }
 
-function tableFootprint(table: TableItem) {
-  if (table.type === "round") {
-    const d = table.diameter ?? 5;
+function nextNumberForCategory(items: LayoutItem[], category: ItemCategory) {
+  const nums = items
+    .filter((item) => item.category === category)
+    .map((item) => {
+      const parts = item.id.split("-");
+      return Number(parts[parts.length - 1]) || 0;
+    });
+  return (nums.length ? Math.max(...nums) : 0) + 1;
+}
+
+function getPreset(category: ItemCategory, num: number) {
+  switch (category) {
+    case "standardRect":
+      return {
+        idPrefix: "rect",
+        label: `Rect ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 3,
+        seats: 6,
+      };
+    case "standardRound":
+      return {
+        idPrefix: "round",
+        label: `Round ${num}`,
+        type: "round" as const,
+        diameter: 5,
+        seats: 8,
+      };
+    case "registration":
+      return {
+        idPrefix: "registration",
+        label: `Registration ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 2,
+        seats: 2,
+      };
+    case "food":
+      return {
+        idPrefix: "food",
+        label: `Food ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 2,
+        seats: 0,
+      };
+    case "drink":
+      return {
+        idPrefix: "drink",
+        label: `Drink ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 2,
+        seats: 0,
+      };
+    case "misc":
+      return {
+        idPrefix: "misc",
+        label: `Misc ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 2,
+        seats: 0,
+      };
+    case "stage":
+      return {
+        idPrefix: "stage",
+        label: `Stage ${num}`,
+        type: "rect" as const,
+        w: 8,
+        h: 12,
+        seats: 0,
+      };
+    default:
+      return {
+        idPrefix: "rect",
+        label: `Rect ${num}`,
+        type: "rect" as const,
+        w: 6,
+        h: 3,
+        seats: 6,
+      };
+  }
+}
+
+function createItem(category: ItemCategory, num: number, x: number, y: number): LayoutItem {
+  const preset = getPreset(category, num);
+
+  if (preset.type === "round") {
+    return {
+      id: `${preset.idPrefix}-${num}`,
+      type: "round",
+      category,
+      label: preset.label,
+      x,
+      y,
+      rotation: 0,
+      diameter: preset.diameter,
+      seats: preset.seats,
+    };
+  }
+
+  return {
+    id: `${preset.idPrefix}-${num}`,
+    type: "rect",
+    category,
+    label: preset.label,
+    x,
+    y,
+    rotation: 0,
+    w: preset.w,
+    h: preset.h,
+    seats: preset.seats,
+  };
+}
+
+function itemFootprint(item: LayoutItem) {
+  if (item.type === "round") {
+    const d = item.diameter ?? 5;
     return { w: d, h: d };
   }
-  return rectFootprint(table);
+
+  const w = item.w ?? 6;
+  const h = item.h ?? 3;
+  return item.rotation === 90 ? { w: h, h: w } : { w, h };
 }
 
-function createRect(idNum: number, x: number, y: number): TableItem {
-  return {
-    id: `rect-${idNum}`,
-    type: "rect",
-    label: `Rect ${idNum}`,
-    x,
-    y,
-    rotation: 0,
-    w: 6,
-    h: 3,
-    seats: 6,
-  };
-}
-
-function createRound(idNum: number, x: number, y: number): TableItem {
-  return {
-    id: `round-${idNum}`,
-    type: "round",
-    label: `Round ${idNum}`,
-    x,
-    y,
-    rotation: 0,
-    diameter: 5,
-    seats: 8,
-  };
-}
-
-function generateInitialTables() {
-  const items: TableItem[] = [];
-  let rectNum = 1;
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 2; c++) {
-      items.push(createRect(rectNum, 2 + c * 8, 2 + r * 5));
-      rectNum += 1;
-    }
-  }
-  items.push(createRound(1, 24, 2));
-  items.push(createRound(2, 31, 2));
-  items.push(createRound(3, 38, 2));
-  items.push(createRound(4, 45, 2));
-  return items;
-}
-
-function encodeLayout(tables: TableItem[]) {
+function encodeLayout(items: LayoutItem[]) {
   if (typeof window === "undefined") return "";
-  return window.btoa(encodeURIComponent(JSON.stringify(tables)));
+  return window.btoa(encodeURIComponent(JSON.stringify(items)));
 }
 
-function decodeLayout(value: string): TableItem[] | null {
+function decodeLayout(value: string): LayoutItem[] | null {
   try {
     if (typeof window === "undefined") return null;
     const parsed = JSON.parse(decodeURIComponent(window.atob(value)));
@@ -111,8 +238,73 @@ function downloadFile(filename: string, content: string, type = "application/jso
   URL.revokeObjectURL(url);
 }
 
+function getItemColors(item: LayoutItem, selected: boolean) {
+  if (selected) {
+    return { border: "#2563eb", background: "#dbeafe", text: "#1e3a8a" };
+  }
+
+  switch (item.category) {
+    case "standardRect":
+      return { border: "#b45309", background: "#fef3c7", text: "#78350f" };
+    case "standardRound":
+      return { border: "#047857", background: "#d1fae5", text: "#065f46" };
+    case "registration":
+      return { border: "#7c3aed", background: "#ede9fe", text: "#5b21b6" };
+    case "food":
+      return { border: "#b91c1c", background: "#fee2e2", text: "#7f1d1d" };
+    case "drink":
+      return { border: "#0369a1", background: "#e0f2fe", text: "#0c4a6e" };
+    case "misc":
+      return { border: "#52525b", background: "#f4f4f5", text: "#27272a" };
+    case "stage":
+      return { border: "#111827", background: "#d1d5db", text: "#111827" };
+    default:
+      return { border: "#334155", background: "#e2e8f0", text: "#0f172a" };
+  }
+}
+
+function categoryLabel(category: ItemCategory) {
+  switch (category) {
+    case "standardRect":
+      return "Rectangular";
+    case "standardRound":
+      return "Round";
+    case "registration":
+      return "Registration";
+    case "food":
+      return "Food";
+    case "drink":
+      return "Drink";
+    case "misc":
+      return "Misc";
+    case "stage":
+      return "Stage";
+    default:
+      return category;
+  }
+}
+
+function generateDefaultLayout() {
+  const items: LayoutItem[] = [];
+
+  let rectNum = 1;
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 2; c++) {
+      items.push(createItem("standardRect", rectNum, 6 + c * 10, 8 + r * 6));
+      rectNum += 1;
+    }
+  }
+
+  items.push(createItem("standardRound", 1, 28, 8));
+  items.push(createItem("standardRound", 2, 35, 8));
+  items.push(createItem("standardRound", 3, 42, 8));
+  items.push(createItem("standardRound", 4, 49, 8));
+
+  return items;
+}
+
 export default function Page() {
-  const [tables, setTables] = useState<TableItem[]>([]);
+  const [items, setItems] = useState<LayoutItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [arrayRows, setArrayRows] = useState(4);
@@ -120,6 +312,9 @@ export default function Page() {
   const [gapX, setGapX] = useState(2);
   const [gapY, setGapY] = useState(2);
   const [copied, setCopied] = useState(false);
+  const [moveAllMode, setMoveAllMode] = useState(false);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragSnapshot, setDragSnapshot] = useState<LayoutItem[]>([]);
   const [mounted, setMounted] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -127,113 +322,107 @@ export default function Page() {
     setMounted(true);
     const params = new URLSearchParams(window.location.search);
     const layoutParam = params.get("layout");
+
     if (layoutParam) {
       const decoded = decodeLayout(layoutParam);
       if (decoded) {
-        setTables(decoded);
+        setItems(decoded);
         return;
       }
     }
+
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          setTables(parsed);
+          setItems(parsed);
           return;
         }
-      } catch {}
+      } catch {
+        // ignore parse failures and fall back to default layout
+      }
     }
-    setTables(generateInitialTables());
+
+    setItems(generateDefaultLayout());
   }, []);
 
   useEffect(() => {
     if (!mounted) return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tables));
-  }, [tables, mounted]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  }, [items, mounted]);
 
-  const selected = useMemo(
-    () => tables.find((t) => t.id === selectedId) ?? null,
-    [tables, selectedId]
-  );
-
-  const nextRect = useMemo(() => {
-    const nums = tables
-      .filter((t) => t.type === "rect")
-      .map((t) => Number(t.id.split("-")[1]) || 0);
-    return (nums.length ? Math.max(...nums) : 0) + 1;
-  }, [tables]);
-
-  const nextRound = useMemo(() => {
-    const nums = tables
-      .filter((t) => t.type === "round")
-      .map((t) => Number(t.id.split("-")[1]) || 0);
-    return (nums.length ? Math.max(...nums) : 0) + 1;
-  }, [tables]);
+  const selected = useMemo(() => items.find((item) => item.id === selectedId) ?? null, [items, selectedId]);
 
   const totals = useMemo(() => {
-    const rectCount = tables.filter((t) => t.type === "rect").length;
-    const roundCount = tables.filter((t) => t.type === "round").length;
-    const seats = tables.reduce((sum, t) => sum + t.seats, 0);
-    return { rectCount, roundCount, seats };
-  }, [tables]);
+    const totalSeats = items.reduce((sum, item) => sum + item.seats, 0);
+    return {
+      standardRect: getCountForCategory(items, "standardRect"),
+      standardRound: getCountForCategory(items, "standardRound"),
+      registration: getCountForCategory(items, "registration"),
+      food: getCountForCategory(items, "food"),
+      drink: getCountForCategory(items, "drink"),
+      misc: getCountForCategory(items, "misc"),
+      stage: getCountForCategory(items, "stage"),
+      totalSeats,
+    };
+  }, [items]);
 
-  function updateSelected(patch: Partial<TableItem>) {
+  function updateSelected(patch: Partial<LayoutItem>) {
     if (!selectedId) return;
-    setTables((prev) => prev.map((t) => (t.id === selectedId ? { ...t, ...patch } : t)));
+    setItems((prev) => prev.map((item) => (item.id === selectedId ? { ...item, ...patch } : item)));
   }
 
-  function addRect() {
-    if (totals.rectCount >= 20) return;
-    const item = createRect(nextRect, 2, 2);
-    setTables((prev) => [...prev, item]);
-    setSelectedId(item.id);
-  }
-
-  function addRound() {
-    if (totals.roundCount >= 8) return;
-    const item = createRound(nextRound, 2, 2);
-    setTables((prev) => [...prev, item]);
+  function addCategory(category: ItemCategory) {
+    if (getCountForCategory(items, category) >= MAX_COUNTS[category]) return;
+    const num = nextNumberForCategory(items, category);
+    const item = createItem(category, num, 6, 6);
+    setItems((prev) => [...prev, item]);
     setSelectedId(item.id);
   }
 
   function duplicateSelected() {
     if (!selected) return;
-    if (selected.type === "rect" && totals.rectCount >= 20) return;
-    if (selected.type === "round" && totals.roundCount >= 8) return;
-    const newId = selected.type === "rect" ? `rect-${nextRect}` : `round-${nextRound}`;
-    const copy: TableItem = {
+    if (getCountForCategory(items, selected.category) >= MAX_COUNTS[selected.category]) return;
+
+    const nextNum = nextNumberForCategory(items, selected.category);
+    const preset = getPreset(selected.category, nextNum);
+    const fp = itemFootprint(selected);
+
+    const copy: LayoutItem = {
       ...selected,
-      id: newId,
-      label: selected.type === "rect" ? `Rect ${nextRect}` : `Round ${nextRound}`,
-      x: clamp(snap(selected.x + 2), 0, ROOM_W - tableFootprint(selected).w),
-      y: clamp(snap(selected.y + 2), 0, ROOM_H - tableFootprint(selected).h),
+      id: `${preset.idPrefix}-${nextNum}`,
+      label: preset.label,
+      x: clamp(snap(selected.x + 2), 0, ROOM_W - fp.w),
+      y: clamp(snap(selected.y + 2), 0, ROOM_H - fp.h),
     };
-    setTables((prev) => [...prev, copy]);
+
+    setItems((prev) => [...prev, copy]);
     setSelectedId(copy.id);
   }
 
   function deleteSelected() {
     if (!selectedId) return;
-    setTables((prev) => prev.filter((t) => t.id !== selectedId));
+    setItems((prev) => prev.filter((item) => item.id !== selectedId));
     setSelectedId(null);
   }
 
   function clearLayout() {
-    setTables([]);
+    setItems([]);
     setSelectedId(null);
   }
 
   function resetDefaultLayout() {
-    setTables(generateInitialTables());
+    setItems(generateDefaultLayout());
     setSelectedId(null);
   }
 
   function rotateSelected() {
     if (!selected || selected.type !== "rect") return;
     const rotated = selected.rotation === 90 ? 0 : 90;
-    const test = { ...selected, rotation: rotated as 0 | 90 };
-    const fp = tableFootprint(test);
+    const candidate = { ...selected, rotation: rotated as 0 | 90 };
+    const fp = itemFootprint(candidate);
+
     updateSelected({
       rotation: rotated as 0 | 90,
       x: clamp(selected.x, 0, ROOM_W - fp.w),
@@ -242,42 +431,74 @@ export default function Page() {
   }
 
   function createRectArray() {
-    const items: TableItem[] = [];
-    let rectNum = nextRect;
+    const nextItems: LayoutItem[] = [];
+    let nextNum = nextNumberForCategory(items, "standardRect");
+    const currentCount = getCountForCategory(items, "standardRect");
+
     for (let r = 0; r < arrayRows; r++) {
       for (let c = 0; c < arrayCols; c++) {
-        if (totals.rectCount + items.length >= 20) break;
-        items.push(createRect(rectNum, 2 + c * (6 + gapX), 2 + r * (3 + gapY)));
-        rectNum += 1;
+        if (currentCount + nextItems.length >= MAX_COUNTS.standardRect) break;
+        nextItems.push(createItem("standardRect", nextNum, 6 + c * (6 + gapX), 8 + r * (3 + gapY)));
+        nextNum += 1;
       }
     }
-    setTables((prev) => [...prev, ...items]);
+
+    setItems((prev) => [...prev, ...nextItems]);
   }
 
-  function onPointerDown(id: string) {
+  function onPointerDown(id: string, e?: React.PointerEvent<HTMLButtonElement>) {
     setSelectedId(id);
     setDraggingId(id);
+
+    if (moveAllMode && e) {
+      const board = e.currentTarget.parentElement?.getBoundingClientRect();
+      if (!board) return;
+      setDragStart({ x: e.clientX - board.left, y: e.clientY - board.top });
+      setDragSnapshot(items);
+    }
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     if (!draggingId) return;
     const board = e.currentTarget.getBoundingClientRect();
-    const item = tables.find((t) => t.id === draggingId);
+
+    if (moveAllMode && dragStart && dragSnapshot.length > 0) {
+      const deltaX = snap((e.clientX - board.left - dragStart.x) / PX_PER_FT);
+      const deltaY = snap((e.clientY - board.top - dragStart.y) / PX_PER_FT);
+
+      const shifted = dragSnapshot.map((entry) => {
+        const fp = itemFootprint(entry);
+        return {
+          ...entry,
+          x: clamp(snap(entry.x + deltaX), 0, ROOM_W - fp.w),
+          y: clamp(snap(entry.y + deltaY), 0, ROOM_H - fp.h),
+        };
+      });
+
+      setItems(shifted);
+      return;
+    }
+
+    const item = items.find((entry) => entry.id === draggingId);
     if (!item) return;
-    const fp = tableFootprint(item);
+
+    const fp = itemFootprint(item);
     const x = snap((e.clientX - board.left) / PX_PER_FT - fp.w / 2);
     const y = snap((e.clientY - board.top) / PX_PER_FT - fp.h / 2);
     const boundedX = clamp(x, 0, ROOM_W - fp.w);
     const boundedY = clamp(y, 0, ROOM_H - fp.h);
-    setTables((prev) => prev.map((t) => (t.id === draggingId ? { ...t, x: boundedX, y: boundedY } : t)));
+
+    setItems((prev) => prev.map((entry) => (entry.id === draggingId ? { ...entry, x: boundedX, y: boundedY } : entry)));
   }
 
   function onPointerUp() {
     setDraggingId(null);
+    setDragStart(null);
+    setDragSnapshot([]);
   }
 
   async function copyShareLink() {
-    const encoded = encodeLayout(tables);
+    const encoded = encodeLayout(items);
     const url = `${window.location.origin}${window.location.pathname}?layout=${encoded}`;
     await navigator.clipboard.writeText(url);
     setCopied(true);
@@ -286,7 +507,7 @@ export default function Page() {
   }
 
   function exportLayout() {
-    downloadFile("event-layout.json", JSON.stringify(tables, null, 2));
+    downloadFile("event-layout.json", JSON.stringify(items, null, 2));
   }
 
   function importLayoutFromFile(file: File) {
@@ -295,7 +516,7 @@ export default function Page() {
       try {
         const parsed = JSON.parse(String(reader.result));
         if (Array.isArray(parsed)) {
-          setTables(parsed);
+          setItems(parsed);
           setSelectedId(null);
         }
       } catch {
@@ -311,17 +532,17 @@ export default function Page() {
 
   return (
     <main style={{ minHeight: "100vh", background: "#f8fafc", padding: 16, fontFamily: "Arial, sans-serif", color: "#0f172a" }}>
-      <div style={{ maxWidth: 1450, margin: "0 auto", display: "grid", gridTemplateColumns: "360px 1fr", gap: 16 }}>
+      <div style={{ maxWidth: 1500, margin: "0 auto", display: "grid", gridTemplateColumns: "390px 1fr", gap: 16 }}>
         <section style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div style={panelStyle}>
             <h1 style={h1Style}>Event Layout Planner</h1>
             <div style={badgeWrapStyle}>
-              <span style={badgeStyle}>Room: {ROOM_W}' × {ROOM_H}'</span>
-              <span style={badgeStyle}>Rect: {totals.rectCount} / 20</span>
-              <span style={badgeStyle}>Round: {totals.roundCount} / 8</span>
-              <span style={badgeStyle}>Seats: {totals.seats}</span>
+              <span style={badgeStyle}>Room: 61'4&quot; × 76'</span>
+              <span style={badgeStyle}>Inside pillar span: 56' × 72'</span>
+              <span style={badgeStyle}>Seats: {totals.totalSeats}</span>
+              <span style={badgeStyle}>Pillars: {PILLARS.length}</span>
             </div>
-            <p style={mutedStyle}>Drag tables to build a layout. Users can copy a share link or export a file and send it back to you.</p>
+            <p style={mutedStyle}>Pillars are fixed obstacles. Tables, specialty items, and the stage are draggable. Turn on Move All to shift the whole layout together.</p>
           </div>
 
           <div style={panelStyle}>
@@ -330,7 +551,7 @@ export default function Page() {
               <button style={primaryButtonStyle} onClick={copyShareLink}>Copy Share Link</button>
               <button style={secondaryButtonStyle} onClick={exportLayout}>Export JSON</button>
               <button style={secondaryButtonStyle} onClick={() => fileInputRef.current?.click()}>Import JSON</button>
-              <button style={secondaryButtonStyle} onClick={() => window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tables))}>Save in Browser</button>
+              <button style={secondaryButtonStyle} onClick={() => window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items))}>Save in Browser</button>
             </div>
             <input
               ref={fileInputRef}
@@ -346,17 +567,41 @@ export default function Page() {
           </div>
 
           <div style={panelStyle}>
-            <h2 style={h2Style}>Add Tables</h2>
+            <h2 style={h2Style}>Add Seating and Objects</h2>
             <div style={buttonGridStyle}>
-              <button style={primaryButtonStyle} onClick={addRect} disabled={totals.rectCount >= 20}>Add Rectangular</button>
-              <button style={primaryButtonStyle} onClick={addRound} disabled={totals.roundCount >= 8}>Add Round</button>
+              <button style={primaryButtonStyle} onClick={() => addCategory("standardRect")} disabled={totals.standardRect >= MAX_COUNTS.standardRect}>Add Rect</button>
+              <button style={primaryButtonStyle} onClick={() => addCategory("standardRound")} disabled={totals.standardRound >= MAX_COUNTS.standardRound}>Add Round</button>
+              <button style={secondaryButtonStyle} onClick={() => addCategory("registration")} disabled={totals.registration >= MAX_COUNTS.registration}>Add Registration</button>
+              <button style={secondaryButtonStyle} onClick={() => addCategory("food")} disabled={totals.food >= MAX_COUNTS.food}>Add Food Table</button>
+              <button style={secondaryButtonStyle} onClick={() => addCategory("drink")} disabled={totals.drink >= MAX_COUNTS.drink}>Add Drink Table</button>
+              <button style={secondaryButtonStyle} onClick={() => addCategory("misc")} disabled={totals.misc >= MAX_COUNTS.misc}>Add Misc Table</button>
+              <button style={secondaryButtonStyle} onClick={() => addCategory("stage")} disabled={totals.stage >= MAX_COUNTS.stage}>Add Stage</button>
               <button style={secondaryButtonStyle} onClick={clearLayout}>Clear Layout</button>
+              <button
+                style={moveAllMode ? primaryButtonStyle : secondaryButtonStyle}
+                onClick={() => setMoveAllMode((prev) => !prev)}
+              >
+                {moveAllMode ? "Move All: ON" : "Move All: OFF"}
+              </button>
               <button style={secondaryButtonStyle} onClick={resetDefaultLayout}>Reset Defaults</button>
             </div>
           </div>
 
           <div style={panelStyle}>
-            <h2 style={h2Style}>Array Builder</h2>
+            <h2 style={h2Style}>Available Counts</h2>
+            <div style={infoGridStyle}>
+              <div style={infoItemStyle}>Rectangular: {totals.standardRect} / {MAX_COUNTS.standardRect}</div>
+              <div style={infoItemStyle}>Round: {totals.standardRound} / {MAX_COUNTS.standardRound}</div>
+              <div style={infoItemStyle}>Registration: {totals.registration} / {MAX_COUNTS.registration}</div>
+              <div style={infoItemStyle}>Food: {totals.food} / {MAX_COUNTS.food}</div>
+              <div style={infoItemStyle}>Drink: {totals.drink} / {MAX_COUNTS.drink}</div>
+              <div style={infoItemStyle}>Misc: {totals.misc} / {MAX_COUNTS.misc}</div>
+              <div style={infoItemStyle}>Stage: {totals.stage} / {MAX_COUNTS.stage}</div>
+            </div>
+          </div>
+
+          <div style={panelStyle}>
+            <h2 style={h2Style}>Rectangular Array Builder</h2>
             <div style={fieldGridStyle}>
               <label style={labelStyle}>
                 Rows
@@ -368,11 +613,11 @@ export default function Page() {
               </label>
               <label style={labelStyle}>
                 Horizontal gap (ft)
-                <input style={inputStyle} type="number" min={0} value={gapX} onChange={(e) => setGapX(Math.max(0, Number(e.target.value) || 0))} />
+                <input style={inputStyle} type="number" min={0} step={0.25} value={gapX} onChange={(e) => setGapX(Math.max(0, Number(e.target.value) || 0))} />
               </label>
               <label style={labelStyle}>
                 Vertical gap (ft)
-                <input style={inputStyle} type="number" min={0} value={gapY} onChange={(e) => setGapY(Math.max(0, Number(e.target.value) || 0))} />
+                <input style={inputStyle} type="number" min={0} step={0.25} value={gapY} onChange={(e) => setGapY(Math.max(0, Number(e.target.value) || 0))} />
               </label>
             </div>
             <button style={{ ...primaryButtonStyle, width: "100%", marginTop: 12 }} onClick={createRectArray}>Create {arrayRows} × {arrayCols} Rect Array</button>
@@ -381,13 +626,13 @@ export default function Page() {
           <div style={panelStyle}>
             <h2 style={h2Style}>Selected Object</h2>
             {!selected ? (
-              <p style={mutedStyle}>Select a table to edit it.</p>
+              <p style={mutedStyle}>Select a table, specialty object, or stage to edit it.</p>
             ) : (
               <>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{selected.label}</div>
-                    <div style={smallMutedStyle}>{selected.type === "rect" ? "Rectangular table" : "Round table"}</div>
+                    <div style={smallMutedStyle}>{categoryLabel(selected.category)}</div>
                   </div>
                   <span style={badgeStyle}>{selected.seats} seats</span>
                 </div>
@@ -398,9 +643,10 @@ export default function Page() {
                     <input
                       style={inputStyle}
                       type="number"
+                      step={0.25}
                       value={selected.x}
                       onChange={(e) => {
-                        const fp = tableFootprint(selected);
+                        const fp = itemFootprint(selected);
                         updateSelected({ x: clamp(snap(Number(e.target.value) || 0), 0, ROOM_W - fp.w) });
                       }}
                     />
@@ -410,9 +656,10 @@ export default function Page() {
                     <input
                       style={inputStyle}
                       type="number"
+                      step={0.25}
                       value={selected.y}
                       onChange={(e) => {
-                        const fp = tableFootprint(selected);
+                        const fp = itemFootprint(selected);
                         updateSelected({ y: clamp(snap(Number(e.target.value) || 0), 0, ROOM_H - fp.h) });
                       }}
                     />
@@ -422,17 +669,17 @@ export default function Page() {
                     <>
                       <label style={labelStyle}>
                         Length (ft)
-                        <input style={inputStyle} type="number" min={1} value={selected.w ?? 6} onChange={(e) => updateSelected({ w: Math.max(1, Number(e.target.value) || 1) })} />
+                        <input style={inputStyle} type="number" min={1} step={0.25} value={selected.w ?? 6} onChange={(e) => updateSelected({ w: Math.max(1, Number(e.target.value) || 1) })} />
                       </label>
                       <label style={labelStyle}>
                         Width (ft)
-                        <input style={inputStyle} type="number" min={1} value={selected.h ?? 3} onChange={(e) => updateSelected({ h: Math.max(1, Number(e.target.value) || 1) })} />
+                        <input style={inputStyle} type="number" min={1} step={0.25} value={selected.h ?? 3} onChange={(e) => updateSelected({ h: Math.max(1, Number(e.target.value) || 1) })} />
                       </label>
                     </>
                   ) : (
                     <label style={labelStyle}>
                       Diameter (ft)
-                      <input style={inputStyle} type="number" min={1} value={selected.diameter ?? 5} onChange={(e) => updateSelected({ diameter: Math.max(1, Number(e.target.value) || 1) })} />
+                      <input style={inputStyle} type="number" min={1} step={0.25} value={selected.diameter ?? 5} onChange={(e) => updateSelected({ diameter: Math.max(1, Number(e.target.value) || 1) })} />
                     </label>
                   )}
 
@@ -458,7 +705,7 @@ export default function Page() {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerLeave={onPointerUp}
-            style={{ overflow: "auto", height: "82vh", border: "1px solid #cbd5e1", borderRadius: 16, background: "white" }}
+            style={{ overflow: "auto", height: "84vh", border: "1px solid #cbd5e1", borderRadius: 16, background: "white" }}
           >
             <div
               style={{
@@ -466,20 +713,48 @@ export default function Page() {
                 width: ROOM_W * PX_PER_FT,
                 height: ROOM_H * PX_PER_FT,
                 backgroundImage: "linear-gradient(to right, rgba(148,163,184,0.25) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.25) 1px, transparent 1px)",
-                backgroundSize: `${PX_PER_FT}px ${PX_PER_FT}px`,
+                backgroundSize: `${GRID * PX_PER_FT}px ${GRID * PX_PER_FT}px`,
               }}
             >
-              <div style={{ position: "absolute", top: 8, left: 8, padding: "6px 10px", background: "rgba(15,23,42,.85)", color: "white", borderRadius: 8, fontSize: 12 }}>
-                Room footprint: {ROOM_W}' × {ROOM_H}'
+              <div style={{ position: "absolute", top: 8, left: 8, padding: "6px 10px", background: "rgba(15,23,42,.85)", color: "white", borderRadius: 8, fontSize: 12, zIndex: 5 }}>
+                Pavilion: 61'4" × 76'
               </div>
 
-              {tables.map((table) => {
-                const fp = tableFootprint(table);
-                const isSelected = selectedId === table.id;
+              {PILLARS.map((pillar) => (
+                <div
+                  key={pillar.id}
+                  style={{
+                    position: "absolute",
+                    left: pillar.x * PX_PER_FT,
+                    top: pillar.y * PX_PER_FT,
+                    width: pillar.w * PX_PER_FT,
+                    height: pillar.h * PX_PER_FT,
+                    background: "#475569",
+                    border: "2px solid #1e293b",
+                    borderRadius: 6,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "white",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    zIndex: 1,
+                  }}
+                  title={pillar.id}
+                >
+                  {pillar.id}
+                </div>
+              ))}
+
+              {items.map((item) => {
+                const fp = itemFootprint(item);
+                const isSelected = selectedId === item.id;
+                const colors = getItemColors(item, isSelected);
+
                 const baseStyle: React.CSSProperties = {
                   position: "absolute",
-                  left: table.x * PX_PER_FT,
-                  top: table.y * PX_PER_FT,
+                  left: item.x * PX_PER_FT,
+                  top: item.y * PX_PER_FT,
                   width: fp.w * PX_PER_FT,
                   height: fp.h * PX_PER_FT,
                   display: "flex",
@@ -489,31 +764,36 @@ export default function Page() {
                   fontWeight: 700,
                   cursor: "grab",
                   userSelect: "none",
-                  border: isSelected ? "3px solid #2563eb" : table.type === "rect" ? "2px solid #b45309" : "2px solid #047857",
-                  background: isSelected ? "#dbeafe" : table.type === "rect" ? "#fef3c7" : "#d1fae5",
+                  border: `3px solid ${colors.border}`,
+                  background: colors.background,
+                  color: colors.text,
                   boxShadow: "0 2px 8px rgba(0,0,0,.08)",
+                  zIndex: 2,
+                  textAlign: "center",
+                  padding: 4,
                 };
 
                 return (
                   <button
-                    key={table.id}
-                    onPointerDown={() => onPointerDown(table.id)}
+                    key={item.id}
+                    onPointerDown={(e) => onPointerDown(item.id, e)}
                     style={{
                       ...baseStyle,
-                      borderRadius: table.type === "round" ? "999px" : 14,
+                      borderRadius: item.type === "round" ? "999px" : 14,
                     }}
-                    title={`${table.label} - ${table.seats} seats`}
+                    title={`${item.label} - ${item.seats} seats`}
                   >
-                    {table.label}
+                    {item.label}
                   </button>
                 );
               })}
             </div>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginTop: 12, color: "#475569", fontSize: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginTop: 12, color: "#475569", fontSize: 14 }}>
             <div>Rect default: 6' × 3'</div>
             <div>Round default: 5' diameter</div>
-            <div>Grid snap: 1 ft</div>
+            <div>Stage default: 8' × 12'</div>
+            <div>Grid snap: 0.25 ft</div>
           </div>
         </section>
       </div>
@@ -614,6 +894,21 @@ const fieldGridStyle: React.CSSProperties = {
   display: "grid",
   gridTemplateColumns: "1fr 1fr",
   gap: 10,
+};
+
+const infoGridStyle: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "1fr 1fr",
+  gap: 8,
+};
+
+const infoItemStyle: React.CSSProperties = {
+  border: "1px solid #e2e8f0",
+  borderRadius: 10,
+  padding: "10px 12px",
+  fontSize: 13,
+  color: "#334155",
+  background: "#f8fafc",
 };
 
 const labelStyle: React.CSSProperties = {
